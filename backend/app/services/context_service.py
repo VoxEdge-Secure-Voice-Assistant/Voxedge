@@ -65,6 +65,32 @@ class ContextService:
     def __init__(self) -> None:
         self._history: dict[str, list[ContextEntry]] = {}
         self._pending: dict[str, PendingClarification] = {}
+        self._chat_history: dict[str, list[dict[str, Any]]] = {}
+
+    def add_chat_turn(self, session_id: str, user_text: str, assistant_text: str) -> None:
+        """Store a Q&A turn (user + assistant) for multi-turn SLM conversation memory."""
+        if not session_id:
+            return
+        turns = self._chat_history.setdefault(session_id, [])
+        now = time.time()
+        turns.append({"role": "user", "content": user_text, "timestamp": now})
+        turns.append({"role": "assistant", "content": assistant_text, "timestamp": now})
+        # Keep the last 8 turns (16 messages)
+        self._chat_history[session_id] = turns[-16:]
+
+    def get_chat_history(self, session_id: str, limit: int = 8) -> list[dict[str, str]]:
+        """Return recent non-expired Q&A messages formatted for Ollama `/api/chat`."""
+        turns = self._chat_history.get(session_id, [])
+        if not turns:
+            return []
+        now = time.time()
+        # Expire only after 15 minutes of inactivity so multi-turn Q&A stays natural
+        recent = [
+            {"role": t["role"], "content": t["content"]}
+            for t in turns
+            if (now - float(t.get("timestamp", 0))) <= max(settings.context_expiry_seconds * 5, 900)
+        ]
+        return recent[-(limit * 2):]
 
     # ── History management ────────────────────────────────────────────────
 
@@ -368,3 +394,4 @@ class ContextService:
         """Remove all context for a session."""
         self._history.pop(session_id, None)
         self._pending.pop(session_id, None)
+        self._chat_history.pop(session_id, None)

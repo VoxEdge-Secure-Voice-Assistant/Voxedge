@@ -148,6 +148,13 @@ Voxedge/
 │   ├── vite.config.ts          # Vite build configuration with Tailwind CSS v4
 │   └── package.json            # Node dependencies
 │
+├── esp32/                      # ESP32 Arduino firmware (USB Serial smart-home bridge)
+│   └── voxedge_esp32/
+│       └── voxedge_esp32.ino
+├── esp32_bridge.py             # Python USB Serial bridge syncing FastAPI device states -> ESP32
+├── start_voxedge.bat           # One-click launcher for Backend + Frontend
+├── start_backend.bat           # Backend launcher (.venv311)
+├── start_frontend.bat          # Frontend launcher (Vite)
 ├── enrollment/                 # Audio recordings for speaker enrollment
 ├── enroll.py                   # GE2E voice embedding generator
 ├── record_enrollment.py        # 3x audio recorder for user enrollment
@@ -164,15 +171,85 @@ Voxedge/
 
 - **Python 3.11+** installed
 - **Node.js 18+** & npm installed
-- **Vosk Acoustic Model:** Download [`vosk-model-small-en-us-0.15`](https://alphacephei.com/vosk/models), extract, and place in `Voxedge/model/`.
+- **Ollama** ([ollama.com](https://ollama.com)) — optional, for local general/medical/conversational Q&A
+- **Vosk Acoustic Model:** Already included in `Voxedge/model/` (or download [`vosk-model-small-en-us-0.15`](https://alphacephei.com/vosk/models) if missing).
 
 ---
 
-### Running Phase 1 Prototype
+### Quick Start (Recommended — Phase 2 Web App + AI + Hardware)
+
+#### 1. One-Time Python & Node Setup
+Run these commands from the repository root (`Voxedge/`):
+
+```powershell
+# Create the .venv311 environment used by start_voxedge.bat
+python -m venv .venv311
+.venv311\Scripts\activate
+pip install -r backend\requirements.txt
+pip install pyserial
+
+# Install frontend dependencies
+cd frontend
+npm install
+cd ..
+```
+
+#### 2. Set Up Local AI Q&A (Ollama)
+1. Install **Ollama** and pull a lightweight local model (~1 GB):
+   ```powershell
+   ollama pull qwen2.5:1.5b
+   ```
+   *(Ollama runs in the background automatically. VoxEdge auto-detects any installed Ollama model, or you can configure `QA_OLLAMA_MODEL` in `backend/.env` based on `backend/.env.example`.)*
+2. Weather (`Open-Meteo` / `wttr.in`) and current-affairs headlines (`Google News RSS`) work automatically when your laptop has internet access, and fall back gracefully when offline.
+
+#### 3. Launch VoxEdge (Backend + Frontend)
+Double-click **`start_voxedge.bat`** (or run it from PowerShell):
+
+```powershell
+.\start_voxedge.bat
+```
+
+- **Frontend UI:** `http://localhost:5173` (use Chrome or Edge for microphone & `"Hey Vox"` wake-word support)
+- **Backend API Docs:** `http://127.0.0.1:8000/docs`
+
+> **Voice & Wake Word Tips:**
+> 1. Open `http://localhost:5173`, register/log in, and go to **Voice Assistant**.
+> 2. Click **Enroll Voice** once so speaker verification recognizes you.
+> 3. Toggle **Wake Word (`"Hey Vox"`)** ON for hands-free listening (auto-stops on silence, up to 15s per turn), and **Voice Reply ON** to hear answers spoken aloud locally.
+> 4. Comfort phrases like *"it's too warm"*, *"it's too cold"*, *"it's too dark"*, and *"it's too bright"* execute immediately.
+
+*(Prefer running manually in separate terminals? Use `start_backend.bat` and `start_frontend.bat`.)*
+
+---
+
+### ESP32 Hardware Setup (Optional)
+
+You can connect real LEDs and a DC fan motor (via L298N) to an **ESP32 DevKit v1** over USB:
+
+1. **Wire the breadboard:**
+   | VoxEdge Device | ESP32 GPIO | Hardware |
+   |---|---|---|
+   | `bedroom_light` | `GPIO 26` | LED + 220Ω resistor → `GND` |
+   | `living_room_light` | `GPIO 27` | LED + 220Ω resistor → `GND` |
+   | `fan` (status LED) | `GPIO 25` | LED + 220Ω resistor → `GND` |
+   | `fan` (L298N motor) | `GPIO 18` (`ENA`), `19` (`IN1`), `21` (`IN2`) | L298N + external battery + shared `GND` |
+
+2. **Flash the firmware (one-time):**
+   - Open `esp32/voxedge_esp32/voxedge_esp32.ino` in **Arduino IDE** (`ESP32 Dev Module`), select your COM port, and click **Upload**.
+   - **Close Arduino Serial Monitor** after testing so the COM port is free.
+
+3. **Run the USB Serial Bridge** (in a 3rd terminal alongside `start_voxedge.bat`):
+   ```powershell
+   .venv311\Scripts\python.exe esp32_bridge.py
+   ```
+   *(Auto-detects your ESP32 COM port, or pass `--port COM3`.)*
+
+---
+
+### Running Phase 1 Prototype (Legacy Tkinter)
 
 ```powershell
 # In the root repository directory:
-python -m venv .venv311
 .venv311\Scripts\activate
 pip install -r requirements.txt
 
@@ -186,39 +263,18 @@ python main.py
 
 ---
 
-### Running Phase 2 Backend
+### Running the Test & Evaluation Suites
 
 ```powershell
 cd backend
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-
-# Start backend on http://127.0.0.1:8000
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+..\.venv311\Scripts\python.exe -m pytest -v
 ```
-Interactive API documentation is available at `http://127.0.0.1:8000/docs`.
 
----
-
-### Running Phase 2 Frontend
-
-```powershell
-cd frontend
-npm install
-npm run dev
-```
-Open `http://localhost:5173` in your browser.
-
----
-
-### Running the Evaluation Test Suite
-
-To run the automated research benchmark comparison:
+To run just the Phase 1 vs Phase 2 evaluation benchmark:
 
 ```powershell
 cd backend
-.venv\Scripts\pytest tests/test_evaluation.py -v -s
+..\.venv311\Scripts\python.exe -m pytest tests/test_evaluation.py -v -s
 ```
 
 Sample output:

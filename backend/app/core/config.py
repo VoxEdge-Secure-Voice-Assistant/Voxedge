@@ -65,6 +65,12 @@ class Settings(BaseSettings):
     slm_timeout_seconds: float = 3.0
     slm_confidence_threshold: float = 0.65
 
+    # ── Knowledge / General Q&A (Local Ollama + Optional Live Search) ──────
+    qa_enabled: bool = True
+    qa_ollama_model: str = "qwen2.5:1.5b"
+    qa_timeout_seconds: float = 20.0
+    qa_web_search_enabled: bool = True
+
     # ── Emergency ──────────────────────────────────────────────────────────
     emergency_auto_timeout_seconds: int = 300
 

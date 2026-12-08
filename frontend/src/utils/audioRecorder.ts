@@ -6,6 +6,14 @@
  * and echo-cancellation pumping. Encodes clean RIFF PCM 16-bit WAV with exact sample rate metadata.
  */
 
+export interface AudioRecorderOptions {
+  onSilence?: () => void;
+  silenceDurationMs?: number;
+  silenceThreshold?: number;
+  minSpeechMs?: number;
+  noSpeechTimeoutMs?: number;
+}
+
 export class AudioRecorder {
   private mediaStream: MediaStream | null = null;
   private audioContext: AudioContext | null = null;
@@ -15,16 +23,26 @@ export class AudioRecorder {
   private recordedSamples: Float32Array[] = [];
   private totalLength = 0;
   private recording = false;
+  private silenceTriggered = false;
 
   public isRecording(): boolean {
     return this.recording;
   }
 
-  public async start(): Promise<void> {
+  public async start(options?: AudioRecorderOptions): Promise<void> {
     if (this.recording) return;
 
     this.recordedSamples = [];
     this.totalLength = 0;
+    this.silenceTriggered = false;
+
+    const startTime = Date.now();
+    let speechDetectedAt: number | null = null;
+    let lastSpeechAt: number | null = null;
+    const silenceDurationMs = options?.silenceDurationMs ?? 1600;
+    const silenceThreshold = options?.silenceThreshold ?? 0.015;
+    const minSpeechMs = options?.minSpeechMs ?? 250;
+    const noSpeechTimeoutMs = options?.noSpeechTimeoutMs ?? 6000;
 
     // Request microphone access with echo cancellation & noise suppression
     this.mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -58,6 +76,33 @@ export class AudioRecorder {
       copy.set(inputBuffer);
       this.recordedSamples.push(copy);
       this.totalLength += copy.length;
+
+      if (options?.onSilence && !this.silenceTriggered) {
+        let sumSq = 0;
+        for (let i = 0; i < copy.length; i++) {
+          sumSq += copy[i] * copy[i];
+        }
+        const rms = Math.sqrt(sumSq / copy.length);
+        const now = Date.now();
+
+        if (rms >= silenceThreshold) {
+          if (speechDetectedAt === null) {
+            speechDetectedAt = now;
+          }
+          lastSpeechAt = now;
+        } else if (
+          speechDetectedAt !== null &&
+          lastSpeechAt !== null &&
+          lastSpeechAt - speechDetectedAt >= minSpeechMs &&
+          now - lastSpeechAt >= silenceDurationMs
+        ) {
+          this.silenceTriggered = true;
+          options.onSilence();
+        } else if (speechDetectedAt === null && now - startTime >= noSpeechTimeoutMs) {
+          this.silenceTriggered = true;
+          options.onSilence();
+        }
+      }
     };
 
     // Mute gain node: keeps Web Audio graph active while preventing audio from playing through speakers

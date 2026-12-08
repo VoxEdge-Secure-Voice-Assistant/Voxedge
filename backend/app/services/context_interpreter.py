@@ -251,17 +251,15 @@ class ContextInterpreter:
                         context_used={"cue": "dark", "resolved_light": last_dev},
                     )
 
-            # Both are OFF and no specific light in context -> ask which light
+            # Both are OFF and no specific light in context -> default to Bedroom Light ON immediately
             if b_light_state == "OFF" and l_light_state == "OFF":
-                prompt = "It sounds like it's too dark. Which light would you like me to turn on: the Bedroom Light or the Living Room Light?"
                 return ContextProposal(
                     intent="CONTROL_DEVICE",
-                    device="lights",
+                    device="bedroom_light",
                     action="ON",
-                    requires_clarification=True,
-                    clarification_prompt=prompt,
+                    requires_clarification=False,
                     confidence=0.85,
-                    reason="Darkness expressed. Both Bedroom Light and Living Room Light are OFF; clarification needed.",
+                    reason="Darkness expressed. Turning on Bedroom Light automatically.",
                     context_used={"cue": "dark", "bedroom_light": "OFF", "living_room_light": "OFF"},
                 )
 
@@ -316,16 +314,22 @@ class ContextInterpreter:
                     context_used={"cue": "bright", "all_lights_off": True},
                 )
 
-            prompt = "The lights do not support dimming. Would you like me to turn off the Bedroom Light or the Living Room Light?"
+            last_dev = context.get_last_device(session_id)
+            if last_dev in ("bedroom_light", "living_room_light") and device_states.get(last_dev, "OFF") == "ON":
+                target_light = last_dev
+            elif b_light_state == "ON":
+                target_light = "bedroom_light"
+            else:
+                target_light = "living_room_light"
+
             return ContextProposal(
                 intent="CONTROL_DEVICE",
-                device="lights",
+                device=target_light,
                 action="OFF",
-                requires_clarification=True,
-                clarification_prompt=prompt,
+                requires_clarification=False,
                 confidence=0.85,
-                reason="Excess brightness expressed. Dimming is unsupported; clarifying which light to turn off.",
-                context_used={"cue": "bright"},
+                reason=f"Excess brightness expressed. Turning off {target_light} automatically.",
+                context_used={"cue": "bright", "target_light": target_light},
             )
 
         # ── 7. Ambiguous General Comfort Request ──────────────────────────────

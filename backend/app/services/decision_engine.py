@@ -30,12 +30,14 @@ from app.services.context_service import ContextService, PendingClarification
 from app.services.context_interpreter import ContextInterpreter
 from app.services.device_service import DeviceService
 from app.services.emergency_service import EmergencyService
+from app.services.knowledge_service import KnowledgeService
 from app.services.slm_service import SLMService
 from app.services.intent_service import (
     CANCEL,
     CONFIRM,
     CONTROL_DEVICE,
     EMERGENCY,
+    GENERAL_QUERY,
     HELP,
     STATUS_CHECK,
     UNKNOWN,
@@ -84,6 +86,7 @@ class DecisionEngine:
         self.context = context
         self.db = db
         self.slm_service = SLMService()
+        self.knowledge_service = KnowledgeService()
 
     def decide(
         self,
@@ -194,6 +197,9 @@ class DecisionEngine:
 
         if intent == CONTROL_DEVICE:
             return self._handle_control(intent_result, session_id)
+
+        if intent == GENERAL_QUERY:
+            return self._handle_general_query(intent_result, session_id)
 
         if intent == UNKNOWN:
             return self._handle_unknown(intent_result)
@@ -731,6 +737,35 @@ class DecisionEngine:
             reason=proposal.reason,
             message=f"Understood. Turning {action_str} the {device.name}.",
             entities={**ir.entities, "context_proposal": proposal.to_dict()},
+        )
+
+    def _handle_general_query(self, ir: IntentResult, session_id: str) -> Decision:
+        if not settings.qa_enabled:
+            return self._handle_unknown(ir)
+
+        chat_history = self.context.get_chat_history(session_id, limit=8)
+        qa = self.knowledge_service.answer_query(
+            ir.raw_text,
+            conversation_history=chat_history,
+        )
+        if qa.source in ("ollama", "ollama+web", "web_fallback"):
+            self.context.add_chat_turn(session_id, ir.raw_text, qa.answer)
+
+        entities = {
+            **ir.entities,
+            "qa_source": qa.source,
+            "qa_model": qa.model_used,
+            "live_context_used": qa.live_context_used,
+            "is_medical": qa.is_medical,
+            "history_turns_used": len(chat_history) // 2,
+        }
+        return Decision(
+            outcome=EXECUTE,
+            intent=GENERAL_QUERY,
+            confidence=ir.confidence,
+            reason=qa.reason,
+            message=qa.answer,
+            entities=entities,
         )
 
     def _handle_unknown(self, ir: IntentResult) -> Decision:

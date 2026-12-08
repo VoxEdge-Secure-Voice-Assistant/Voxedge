@@ -35,6 +35,7 @@ EMERGENCY = "EMERGENCY"
 CANCEL = "CANCEL"
 CONFIRM = "CONFIRM"
 HELP = "HELP"
+GENERAL_QUERY = "GENERAL_QUERY"
 UNKNOWN = "UNKNOWN"
 
 # ── Device vocabulary ─────────────────────────────────────────────────────────
@@ -130,6 +131,19 @@ HELP_PATTERNS = [
     r"\bcommands\b",
     r"\bwhat.*commands\b",
     r"\blist.*(?:device|action)\b",
+]
+
+# ── General Q&A / Knowledge / Weather / Current Affairs triggers ──────────────
+GENERAL_QUERY_PATTERNS = [
+    r"\?\s*$",
+    r"^(?:what|who|where|when|why|how|which|whose|whom)\b",
+    r"^(?:is|are|was|were|can|could|should|would|do|does|did|will|has|have)\s+(?:it|there|we|you|they|he|she|[a-z]{3,})\b",
+    r"^(?:tell\s+me|explain|define|describe|summarize|give\s+me|elaborate|continue|go\s+on)\b",
+    r"^(?:and|but|so|also|then|what\s+about|how\s+about|more\s+(?:about|details|info)|what\s+else)\b",
+    r"\b(?:weather|temperature|forecast|rain|raining|humidity|climate)\b",
+    r"\b(?:news|headlines?|current\s+affairs?|latest\s+update|score|match)\b",
+    r"\b(?:symptoms?|side\s+effects?|medicine|medicines|medication|dosage|treatment|remedy|cure|fever|headache|diabetes|blood\s+pressure|dehydration|paracetamol|ibuprofen|vitamin|calories?|diet|prevent|prevention|causes?)\b",
+    r"^(?:hello|hi|hey|good\s+morning|good\s+afternoon|good\s+evening|thank\s+you|thanks)\b",
 ]
 
 
@@ -238,6 +252,11 @@ class IntentService:
 
         # ── Priority 6: Device control (direct & ambiguous) ───────────────
         result = self._check_control(cleaned)
+        if result:
+            return result
+
+        # ── Priority 7: General Q&A (medical, weather, current affairs, etc.)
+        result = self._check_general_query(text, cleaned)
         if result:
             return result
 
@@ -465,6 +484,12 @@ class IntentService:
         for pattern in STATUS_PATTERNS:
             if re.search(pattern, text):
                 device_info = self._extract_device(text)
+                has_device_ref = bool(
+                    device_info
+                    or re.search(r"\b(?:it|that|this|device|devices|lights?|fans?|lamps?|status|state)\b", text)
+                )
+                if not has_device_ref:
+                    continue
                 entities: dict[str, Any] = {}
                 confidence = 0.7
                 is_ambiguous = False
@@ -509,8 +534,9 @@ class IntentService:
         # Check for pronoun reference without device ("turn it off", "switch that on", "stop it")
         has_pronoun = bool(re.search(r"\b(?:it|that|this|the\s+same)\b", text))
 
-        if action is None and device_info is None and not has_pronoun and not unknown_device:
-            return None
+        if action is None and device_info is None and not unknown_device:
+            if not has_pronoun or self._is_general_query_text(text):
+                return None
 
         entities: dict[str, Any] = {}
         confidence = 0.0
@@ -601,6 +627,24 @@ class IntentService:
             clarification_prompt=clarification_prompt,
             reason=reason,
             entities=entities,
+        )
+
+    def _is_general_query_text(self, text: str) -> bool:
+        return any(re.search(pattern, text) for pattern in GENERAL_QUERY_PATTERNS)
+
+    def _check_general_query(self, raw_text: str, cleaned: str) -> IntentResult | None:
+        """Match natural-language questions, weather, current affairs, and medical queries."""
+        if not self._is_general_query_text(cleaned):
+            return None
+
+        return IntentResult(
+            intent=GENERAL_QUERY,
+            confidence=0.85,
+            raw_text=raw_text,
+            is_ambiguous=False,
+            requires_clarification=False,
+            reason="General knowledge, medical, weather, or current-affairs query.",
+            entities={"query": raw_text},
         )
 
     def _extract_action(self, text: str) -> str | None:

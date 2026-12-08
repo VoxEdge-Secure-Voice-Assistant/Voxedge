@@ -43,6 +43,7 @@ from app.services.emergency_detector import EmergencyDetector
 from app.schemas.emergency import EmergencyDetectionResponse
 from app.services.intent_service import (
     CONTROL_DEVICE,
+    GENERAL_QUERY,
     STATUS_CHECK,
     IntentService,
 )
@@ -417,6 +418,9 @@ async def process_audio_command(
         execution_status = "SUCCESS"
         decision.message = f"Voice verified. {decision.message}"
 
+    elif decision.outcome == DEC_EXECUTE and decision.intent == GENERAL_QUERY:
+        execution_status = "SUCCESS"
+
     elif decision.outcome == DEC_ESCALATE:
         emergency_service = EmergencyService(db)
         emergency_service.trigger(
@@ -569,7 +573,7 @@ def process_command(
             if not exec_result["success"]:
                 decision.reason = exec_result.get("error") or exec_result["message"]
 
-    elif decision.outcome == DEC_EXECUTE and decision.intent == STATUS_CHECK:
+    elif decision.outcome == DEC_EXECUTE and decision.intent in (STATUS_CHECK, GENERAL_QUERY):
         execution_status = "SUCCESS"
 
     elif decision.outcome == DEC_ESCALATE:

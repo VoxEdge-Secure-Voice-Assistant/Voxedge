@@ -9,6 +9,7 @@ import {
   Lock,
   Mic,
   MicOff,
+  Radio,
   RefreshCw,
   Send,
   Shield,
@@ -18,6 +19,7 @@ import {
   UserCheck,
   UserPlus,
   Volume2,
+  VolumeX,
   XCircle,
 } from 'lucide-react';
 import {
@@ -73,13 +75,114 @@ export default function VoiceAssistant() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [pendingClarification, setPendingClarification] = useState(false);
   const [lastInteractionId, setLastInteractionId] = useState<number | null>(null);
+  const [ttsEnabled, setTtsEnabled] = useState<boolean>(() => {
+    const saved = localStorage.getItem('voxedge_tts_enabled');
+    return saved === null ? true : saved === 'true';
+  });
+  const [wakeWordEnabled, setWakeWordEnabled] = useState<boolean>(false);
+  const [wakeStatus, setWakeStatus] = useState<'idle' | 'listening' | 'unsupported' | 'error'>('idle');
 
-  // Recorder references
+  // Recorder & wake-word references
   const enrollRecorderRef = useRef<AudioRecorder | null>(null);
   const commandRecorderRef = useRef<AudioRecorder | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const countdownIntervalRef = useRef<any>(null);
   const commandTimeoutRef = useRef<any>(null);
+  const stoppingCommandRef = useRef<boolean>(false);
+  const wakeRecognitionRef = useRef<any>(null);
+  const wakeWordEnabledRef = useRef<boolean>(false);
+  const commandRecordingRef = useRef<boolean>(false);
+  const loadingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    wakeWordEnabledRef.current = wakeWordEnabled;
+  }, [wakeWordEnabled]);
+
+  useEffect(() => {
+    commandRecordingRef.current = commandRecording;
+  }, [commandRecording]);
+
+  useEffect(() => {
+    loadingRef.current = loading;
+  }, [loading]);
+
+  const playWakeChime = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+      osc.frequency.setValueAtTime(880, ctx.currentTime + 0.08);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.23);
+      setTimeout(() => {
+        ctx.close().catch(() => {});
+      }, 300);
+    } catch {
+      // Ignore audio context chime errors
+    }
+  }, []);
+
+  const speakReply = useCallback(
+    (text: string, force = false, onEnd?: () => void) => {
+      if ((!ttsEnabled && !force) || !text || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        onEnd?.();
+        return;
+      }
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.rate = 0.98;
+        utterance.pitch = 1.0;
+        let finished = false;
+        const done = () => {
+          if (!finished) {
+            finished = true;
+            onEnd?.();
+          }
+        };
+        utterance.onend = done;
+        utterance.onerror = done;
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        onEnd?.();
+      }
+    },
+    [ttsEnabled],
+  );
+
+  const toggleTts = () => {
+    setTtsEnabled((prev) => {
+      const next = !prev;
+      localStorage.setItem('voxedge_tts_enabled', String(next));
+      if (!next && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      return next;
+    });
+  };
+
+  const stopWakeWordListener = useCallback(() => {
+    const rec = wakeRecognitionRef.current;
+    if (rec) {
+      wakeRecognitionRef.current = null;
+      try {
+        rec.onend = null;
+        rec.onerror = null;
+        rec.onresult = null;
+        rec.stop();
+      } catch {
+        // Ignore stop errors
+      }
+    }
+    setWakeStatus('idle');
+  }, []);
 
   const scrollToBottom = useCallback(() => {
     setTimeout(
@@ -107,12 +210,17 @@ export default function VoiceAssistant() {
     loadStatus();
   }, [loadStatus]);
 
-  // Clean up timers on unmount
+  // Clean up timers, wake-word listener, and local TTS on unmount
   useEffect(() => {
     return () => {
       if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
+      if (commandTimeoutRef.current) clearTimeout(commandTimeoutRef.current);
+      stopWakeWordListener();
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
     };
-  }, []);
+  }, [stopWakeWordListener]);
 
   // ── 1. Voice Enrollment Workflow ───────────────────────────────────────────
 
@@ -184,6 +292,86 @@ export default function VoiceAssistant() {
     }
   };
 
+  const startWakeWordListener = useCallback(() => {
+    if (!wakeWordEnabledRef.current || commandRecordingRef.current || loadingRef.current) {
+      return;
+    }
+
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any }).SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: any }).webkitSpeechRecognition;
+
+    if (!SpeechRec) {
+      setWakeStatus('unsupported');
+      setWakeWordEnabled(false);
+      return;
+    }
+
+    stopWakeWordListener();
+
+    const recognition = new SpeechRec();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = 'en-IN';
+
+  const WAKE_PHRASES = ['bhuvan','bhuwan','bhuban','bhavan','bhawan','bhoovan','boovan','buvan','buwan','bavan','bawan','bhuvaan','bovan','bouvan',];
+
+    recognition.onresult = (event: any) => {
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const transcript = String(event.results[i][0]?.transcript || '').toLowerCase();
+        if (WAKE_PHRASES.some((phrase) => transcript.includes(phrase))) {
+          stopWakeWordListener();
+          playWakeChime();
+          startCommandRecording();
+          return;
+        }
+      }
+    };
+
+    recognition.onerror = (event: any) => {
+      if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
+        setWakeStatus('error');
+        setWakeWordEnabled(false);
+        return;
+      }
+      if (event?.error === 'network') {
+        setWakeStatus('error');
+      }
+    };
+
+    recognition.onend = () => {
+      wakeRecognitionRef.current = null;
+      if (wakeWordEnabledRef.current && !commandRecordingRef.current && !loadingRef.current) {
+        setTimeout(() => {
+          if (wakeWordEnabledRef.current && !commandRecordingRef.current && !loadingRef.current) {
+            startWakeWordListener();
+          }
+        }, 350);
+      }
+    };
+
+    try {
+      wakeRecognitionRef.current = recognition;
+      recognition.start();
+      setWakeStatus('listening');
+    } catch {
+      setWakeStatus('error');
+    }
+  }, [playWakeChime, stopWakeWordListener]);
+
+  const toggleWakeWord = () => {
+    setWakeWordEnabled((prev) => {
+      const next = !prev;
+      wakeWordEnabledRef.current = next;
+      if (next) {
+        startWakeWordListener();
+      } else {
+        stopWakeWordListener();
+      }
+      return next;
+    });
+  };
+
   // ── 2. Automatic Voice Authentication Command Workflow ─────────────────────
 
   const toggleCommandRecording = async () => {
@@ -198,18 +386,29 @@ export default function VoiceAssistant() {
 
   const startCommandRecording = async () => {
     try {
+      stopWakeWordListener();
+      stoppingCommandRef.current = false;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
       setCommandRecording(true);
-      setCommandStatusText('Recording... Speak your command (e.g. "Turn on the fan" or "Help me")');
+      setCommandStatusText('Listening... Speak naturally (auto-stops when you finish, up to 15s)');
 
       const recorder = new AudioRecorder();
       commandRecorderRef.current = recorder;
-      await recorder.start();
+      await recorder.start({
+        onSilence: () => {
+          stopCommandRecording();
+        },
+        silenceDurationMs: 1600,
+        noSpeechTimeoutMs: 7000,
+      });
 
-      // Auto-stop recording after 4.5 seconds if user does not manually stop
+      // Max recording safety cap: 15 seconds for longer questions & conversations
       if (commandTimeoutRef.current) clearTimeout(commandTimeoutRef.current);
       commandTimeoutRef.current = setTimeout(() => {
         stopCommandRecording();
-      }, 4500);
+      }, 15000);
     } catch (err: unknown) {
       setCommandRecording(false);
       setCommandStatusText(
@@ -220,17 +419,26 @@ export default function VoiceAssistant() {
   };
 
   const stopCommandRecording = async () => {
+    if (stoppingCommandRef.current) return;
+    stoppingCommandRef.current = true;
+
     if (commandTimeoutRef.current) {
       clearTimeout(commandTimeoutRef.current);
       commandTimeoutRef.current = null;
     }
 
     const recorder = commandRecorderRef.current;
-    if (!recorder) return;
+    if (!recorder || !recorder.isRecording()) {
+      stoppingCommandRef.current = false;
+      return;
+    }
 
     setCommandRecording(false);
     setLoading(true);
+    loadingRef.current = true;
     setCommandStatusText('Verifying speaker...');
+
+    let shouldAutoFollowUp = false;
 
     try {
       const audioBlob = await recorder.stop();
@@ -239,6 +447,7 @@ export default function VoiceAssistant() {
       setSessionId(resp.session_id);
       setLastInteractionId(resp.interaction_id);
       setPendingClarification(resp.decision === 'CLARIFY');
+      shouldAutoFollowUp = resp.decision === 'CLARIFY' && wakeWordEnabledRef.current;
 
       // Feedback display
       if (resp.decision === 'ESCALATE' || resp.intent === 'EMERGENCY') {
@@ -265,6 +474,14 @@ export default function VoiceAssistant() {
           similarity: resp.speaker_similarity,
         },
       ]);
+
+      speakReply(resp.clarification_question || resp.message, false, () => {
+        if (shouldAutoFollowUp) {
+          startCommandRecording();
+        } else if (wakeWordEnabledRef.current) {
+          startWakeWordListener();
+        }
+      });
     } catch (err: unknown) {
       setCommandStatusText('Authentication failed due to a technical error.');
       setHistory((h) => [
@@ -275,8 +492,13 @@ export default function VoiceAssistant() {
           speakerVerified: false,
         },
       ]);
+      if (wakeWordEnabledRef.current) {
+        startWakeWordListener();
+      }
     } finally {
       setLoading(false);
+      loadingRef.current = false;
+      stoppingCommandRef.current = false;
       scrollToBottom();
       setTimeout(() => setCommandStatusText(''), 4000);
     }
@@ -323,6 +545,7 @@ export default function VoiceAssistant() {
           speakerVerified: resp.speaker_verified,
         },
       ]);
+      speakReply(resp.clarification_question || resp.message);
     } catch (err: unknown) {
       setHistory((h) => [
         ...h,
@@ -347,7 +570,39 @@ export default function VoiceAssistant() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={toggleWakeWord}
+            className={`px-2.5 py-1 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+              wakeWordEnabled
+                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
+                : 'bg-[#0e1627] border-[#1e2a40] text-slate-400 hover:text-white'
+            }`}
+            title='Hands-free wake word ("Hey Bhuvan" or "Bhuvan")'
+          >
+            <Radio size={14} className={wakeStatus === 'listening' ? 'animate-pulse text-emerald-400' : ''} />
+            <span>
+              {wakeStatus === 'unsupported'
+                ? 'Wake Word N/A'
+                : wakeWordEnabled
+                ? 'Listening: "Hey Bhuvan"'
+                : 'Wake Word OFF'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={toggleTts}
+            className={`px-2.5 py-1 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+              ttsEnabled
+                ? 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/25'
+                : 'bg-[#0e1627] border-[#1e2a40] text-slate-400 hover:text-white'
+            }`}
+            title={ttsEnabled ? 'Local voice replies ON (click to mute)' : 'Voice replies muted (click to enable)'}
+          >
+            {ttsEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+            <span>{ttsEnabled ? 'Voice Reply ON' : 'Muted'}</span>
+          </button>
           {sessionId && (
             <span className="px-2.5 py-1 rounded-lg bg-[#0e1627] border border-[#1e2a40] text-xs font-mono text-slate-400">
               Session: {sessionId.slice(0, 8)}…
@@ -528,6 +783,12 @@ export default function VoiceAssistant() {
                 "Turn it off" (Context)
               </span>
               <span className="px-3 py-1 rounded-full bg-[#101828] border border-[#1e2a40]">
+                "What's the weather today?"
+              </span>
+              <span className="px-3 py-1 rounded-full bg-[#101828] border border-[#1e2a40]">
+                "Symptoms of dehydration?"
+              </span>
+              <span className="px-3 py-1 rounded-full bg-[#101828] border border-[#1e2a40]">
                 "Help me" (Emergency)
               </span>
             </div>
@@ -561,7 +822,7 @@ export default function VoiceAssistant() {
                 <p className="text-sm font-medium text-white">{entry.text}</p>
               </div>
             ) : (
-              <ResponseBubble entry={entry} />
+              <ResponseBubble entry={entry} onSpeak={(txt) => speakReply(txt, true)} />
             )}
           </div>
         ))}
@@ -648,7 +909,7 @@ export default function VoiceAssistant() {
 
 /* ── System response bubble ───────────────────────────────────────────────── */
 
-function ResponseBubble({ entry }: { entry: HistoryEntry }) {
+function ResponseBubble({ entry, onSpeak }: { entry: HistoryEntry; onSpeak?: (text: string) => void }) {
   const resp = entry.response;
   const style = resp ? DECISION_STYLE[resp.decision] : null;
   const Icon = style?.icon ?? ArrowRight;
@@ -661,12 +922,24 @@ function ResponseBubble({ entry }: { entry: HistoryEntry }) {
     >
       {/* Decision badge and authentication tag */}
       <div className="flex items-center justify-between gap-2 mb-2">
-        {style && (
-          <div className="flex items-center gap-1.5">
-            <Icon size={14} />
-            <span className="text-xs font-bold uppercase tracking-wide">{style.label}</span>
-          </div>
-        )}
+        <div className="flex items-center gap-2">
+          {style && (
+            <div className="flex items-center gap-1.5">
+              <Icon size={14} />
+              <span className="text-xs font-bold uppercase tracking-wide">{style.label}</span>
+            </div>
+          )}
+          {onSpeak && entry.text && (
+            <button
+              type="button"
+              onClick={() => onSpeak(resp?.clarification_question || entry.text)}
+              className="p-1 rounded-md text-slate-400 hover:text-indigo-300 hover:bg-indigo-500/10 transition-colors cursor-pointer"
+              title="Read reply aloud"
+            >
+              <Volume2 size={13} />
+            </button>
+          )}
+        </div>
 
         {resp?.speaker_verified !== undefined && (
           <span
