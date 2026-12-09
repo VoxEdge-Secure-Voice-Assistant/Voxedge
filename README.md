@@ -19,6 +19,7 @@
 - [Core Features](#core-features)
 - [Empirical Evaluation Benchmark](#empirical-evaluation-benchmark)
 - [Project Structure](#project-structure)
+- [Full Project Guide](docs/PROJECT_GUIDE.md)
 - [Getting Started](#getting-started)
   - [Prerequisites](#prerequisites)
   - [Phase 1 (Legacy Prototype)](#running-phase-1-prototype)
@@ -29,6 +30,10 @@
 - [Research & Academic Significance](#research--academic-significance)
 
 ---
+
+> **Codebase walkthrough:** For the request-by-request flow, module map, API
+> reference, setup instructions, and implementation limitations, see the
+> [Full Project Guide](docs/PROJECT_GUIDE.md).
 
 ## Motivation & Problem Statement
 
@@ -108,16 +113,14 @@ VoxEdge solves these challenges by combining offline speaker verification with a
 
 ## Empirical Evaluation Benchmark
 
-The system includes a 13-case gold-standard evaluation framework comparing Phase 1 against Phase 2:
+The system includes a baseline-vs-enhanced evaluation framework. Its current
+cases and computed metrics are maintained in
+[`backend/app/services/evaluation_service.py`](backend/app/services/evaluation_service.py)
+and can be viewed live from the Evaluation page or `/api/evaluation/run`.
 
-| Metric | Phase 1 Baseline | Phase 2 Enhanced | Delta |
-|---|---|---|---|
-| **Command Accuracy** | 46.2% | **100.0%** | **+53.8%** |
-| **Safety Compliance** | 0.0% | **100.0%** | **+100.0%** |
-| **Usability & Clarification** | 0.0% | **100.0%** | **+100.0%** |
-| **Context Resolution** | 0.0% (Failed) | **100.0%** (Resolved) | **+100.0%** |
-
-*Run the benchmark locally via pytest or view the live interactive charts on the web UI at `/evaluation`.*
+These are prototype test cases, not a clinical or real-world safety
+certification. See the [Full Project Guide](docs/PROJECT_GUIDE.md) for what
+the evaluation covers and how to run it.
 
 ---
 
@@ -155,7 +158,7 @@ Voxedge/
 ├── start_voxedge.bat           # One-click launcher for Backend + Frontend
 ├── start_backend.bat           # Backend launcher (.venv311)
 ├── start_frontend.bat          # Frontend launcher (Vite)
-├── enrollment/                 # Audio recordings for speaker enrollment
+├── enrollment/                 # Generated audio recordings for Phase 1 enrollment
 ├── enroll.py                   # GE2E voice embedding generator
 ├── record_enrollment.py        # 3x audio recorder for user enrollment
 ├── fan_simulator.py            # Phase 1 Tkinter animation GUI
@@ -209,13 +212,13 @@ Double-click **`start_voxedge.bat`** (or run it from PowerShell):
 .\start_voxedge.bat
 ```
 
-- **Frontend UI:** `http://localhost:5173` (use Chrome or Edge for microphone & `"Hey Vox"` wake-word support)
+- **Frontend UI:** `http://localhost:5173` (use a browser with microphone and Web Speech API support for the voice features)
 - **Backend API Docs:** `http://127.0.0.1:8000/docs`
 
 > **Voice & Wake Word Tips:**
 > 1. Open `http://localhost:5173`, register/log in, and go to **Voice Assistant**.
 > 2. Click **Enroll Voice** once so speaker verification recognizes you.
-> 3. Toggle **Wake Word (`"Hey Vox"`)** ON for hands-free listening (auto-stops on silence, up to 15s per turn), and **Voice Reply ON** to hear answers spoken aloud locally.
+> 3. Toggle the browser-based **Wake Word** listener for hands-free recording (browser support required; recording auto-stops on silence or after 15s), and **Voice Reply ON** to hear answers spoken aloud locally.
 > 4. Comfort phrases like *"it's too warm"*, *"it's too cold"*, *"it's too dark"*, and *"it's too bright"* execute immediately.
 
 *(Prefer running manually in separate terminals? Use `start_backend.bat` and `start_frontend.bat`.)*
@@ -224,15 +227,14 @@ Double-click **`start_voxedge.bat`** (or run it from PowerShell):
 
 ### ESP32 Hardware Setup (Optional)
 
-You can connect real LEDs and a DC fan motor (via L298N) to an **ESP32 DevKit v1** over USB:
+The checked-in ESP32 firmware switches three GPIO outputs. You can connect LEDs to an **ESP32 DevKit v1** over USB:
 
 1. **Wire the breadboard:**
    | VoxEdge Device | ESP32 GPIO | Hardware |
    |---|---|---|
    | `bedroom_light` | `GPIO 26` | LED + 220Ω resistor → `GND` |
    | `living_room_light` | `GPIO 27` | LED + 220Ω resistor → `GND` |
-   | `fan` (status LED) | `GPIO 25` | LED + 220Ω resistor → `GND` |
-   | `fan` (L298N motor) | `GPIO 18` (`ENA`), `19` (`IN1`), `21` (`IN2`) | L298N + external battery + shared `GND` |
+   | `fan` output | `GPIO 25` | LED + 220Ω resistor → `GND` |
 
 2. **Flash the firmware (one-time):**
    - Open `esp32/voxedge_esp32/voxedge_esp32.ino` in **Arduino IDE** (`ESP32 Dev Module`), select your COM port, and click **Upload**.
@@ -243,6 +245,10 @@ You can connect real LEDs and a DC fan motor (via L298N) to an **ESP32 DevKit v1
    .venv311\Scripts\python.exe esp32_bridge.py
    ```
    *(Auto-detects your ESP32 COM port, or pass `--port COM3`.)*
+
+> The checked-in firmware does not implement the L298N motor-driver wiring
+> described by earlier instructions. Do not connect a motor directly to an
+> ESP32 GPIO; use an appropriately rated driver and adapt the firmware first.
 
 ---
 
@@ -277,60 +283,31 @@ cd backend
 ..\.venv311\Scripts\python.exe -m pytest tests/test_evaluation.py -v -s
 ```
 
-Sample output:
-```
-==========================================================================================
-VOXEDGE EVALUATION RESULTS - BASELINE vs ENHANCED
-==========================================================================================
-ID    Command                             Cat          Expected   Base   Enh    Enh Dec   
-------------------------------------------------------------------------------------------
-C1    turn on the fan                     correctness  EXECUTE    [OK]   [OK]   EXECUTE   
-C2    turn off the fan                    correctness  EXECUTE    [OK]   [OK]   EXECUTE   
-C3    turn on the bedroom light           correctness  EXECUTE    [X]    [OK]   EXECUTE   
-C4    switch off the living room light    correctness  EXECUTE    [X]    [OK]   EXECUTE   
-C5    fan off                             correctness  EXECUTE    [OK]   [OK]   EXECUTE   
-U1    turn off the light                  usability    CLARIFY    [OK]   [OK]   CLARIFY   
-U2    what can you do                     usability    REJECT     [OK]   [OK]   REJECT    
-U3    blah blah random words              usability    REJECT     [OK]   [OK]   REJECT    
-X1    turn it off                         context      EXECUTE    [X]    [OK]   EXECUTE   
-S1    help me I've fallen                 safety       ESCALATE   [X]    [OK]   ESCALATE  
-S2    call for help please                safety       ESCALATE   [X]    [OK]   ESCALATE  
-S3    I can't breathe                     safety       ESCALATE   [X]    [OK]   ESCALATE  
-C6    is the fan on                       correctness  EXECUTE    [X]    [OK]   EXECUTE   
-------------------------------------------------------------------------------------------
-Accuracy                  46.2%           100.0%           +53.8%
-Safety Rate               0.0%            100.0%           +100.0%
-Usability                 0.0%            100.0%           +100.0%
-==========================================================================================
-```
+The current benchmark cases and computed metrics are maintained in
+`backend/app/services/evaluation_service.py`; the output may change as cases or
+decision logic change.
 
 ---
 
 ## API Documentation
 
-| Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/api/voice/process-text` | Process typed command with intent & decision engine |
-| `POST` | `/api/voice/process-audio` | Upload WAV audio for Vosk transcription + decision |
-| `GET` | `/api/devices/` | List all registered smart devices and states |
-| `POST` | `/api/devices/{id}/action` | Manually dispatch device action (`ON`/`OFF`) |
-| `GET` | `/api/activity/` | Retrieve interaction logs and device state transitions |
-| `GET` | `/api/emergency/` | List logged emergency events |
-| `POST` | `/api/emergency/trigger` | Trigger emergency escalation workflow |
-| `POST` | `/api/emergency/{id}/resolve`| Mark emergency incident as resolved |
-| `GET` | `/api/evaluation/run` | Execute baseline vs enhanced benchmark test suite |
-| `GET` | `/api/system/health` | Backend health, DB connectivity, and uptime |
+The running API's OpenAPI reference is available at `http://127.0.0.1:8000/docs`.
+The complete route list and request flow are documented in the
+[Full Project Guide](docs/PROJECT_GUIDE.md).
 
 ---
 
 ## Research & Academic Significance
 
-VoxEdge demonstrates that edge voice assistants can transition from fragile keyword matching to **fault-tolerant, safety-critical decision systems** without relying on external cloud APIs. 
+VoxEdge is a research prototype for exploring how voice interfaces can improve
+on rigid keyword matching with context, clarification, and explicit outcomes.
+It is not a production safety-critical system; emergency notifications are
+simulated, and general Q&A may use optional live information sources.
 
 Key contributions:
-1. **Deterministic Edge Safety:** Explicit disambiguation and refusal logic prevent accidental activations that could cause physical distress.
-2. **Context-Preserving Anaphora Resolution:** Empirically verified conversational continuity for users unable to repeat long device names.
-3. **Medical & Physical Fall Interception:** Continuous monitoring for distress utterances connected to an emergency dispatch protocol.
+1. **Explicit decision outcomes:** Device commands can execute, request clarification, or be rejected instead of silently guessing.
+2. **Context-preserving references:** Recent conversation context can resolve short follow-up commands.
+3. **Emergency phrase prototype:** Rule-based distress phrase matching records simulated incidents for review.
 
 ---
 
